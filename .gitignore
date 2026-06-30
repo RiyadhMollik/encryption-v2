@@ -1,0 +1,14 @@
+# Secrets — NEVER commit these
+.env
+.license
+*.original_backup
+
+# Encrypted output (regenerable)
+encrypted_output/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Your project (contains secrets in .env)
+falcon-ai-service/
