@@ -4,11 +4,11 @@
 #
 #  Set your config below, then run:
 #
-#    make genenv     # generate .env (password + machine-bound license)
-#    make encrypt    # encrypt all .py files in PROJECT_DIR (in-place)
-#    make decrypt    # decrypt all .py files in PROJECT_DIR back to source
+#    make genenv     # generate .env (machine-bound license only — no password stored)
+#    make encrypt    # encrypt all .py files in PROJECT_DIR (in-place, prompts for password)
+#    make decrypt    # decrypt all .py files back to source (needs password + license)
 #    make store      # encrypt .py + copy all other files to ENCRYPTED_DIR
-#    make run        # run an encrypted file (set RUN_FILE)
+#    make run        # run an encrypted file (NO password needed — runs anywhere)
 #    make verify     # compare original vs encrypted file counts
 #    make clean      # remove .env, .license, encrypted_output/
 #    make help       # show this help
@@ -17,12 +17,14 @@
 
 # ── CONFIG: edit these paths ─────────────────────────────────
 # Path to your Python project (directory or single file)
-PROJECT_DIR    = /mnt/testdrive/encription/falcon-ai-service
+PROJECT_DIR    = /home/riyadh/Downloads/encryption/myproject
 
 # Where to store encrypted copies (for `make store`)
-ENCRYPTED_DIR  = /mnt/testdrive/encription/encrypted_output
+ENCRYPTED_DIR  = /home/riyadh/Downloads/encryption/encrypted_output
 
-# Password (set this OR use CRYPT_PASSWORD env var)
+# Password (set this OR use CRYPT_PASSWORD env var OR get prompted at encrypt/decrypt time)
+# NOTE: The password is NEVER stored in .env. It is only needed for encrypt/decrypt,
+#       NOT for running encrypted files (they run without any password or license).
 CRYPT_PASSWORD = secret123
 
 # File extensions to encrypt (in-place encrypt/decrypt)
@@ -30,6 +32,11 @@ EXTENSIONS     = .py
 
 # Which encrypted file to run with `make run` (optional)
 RUN_FILE       = $(ENCRYPTED_DIR)/app/main.py
+# Which encrypted file to generate a token for (for `make grant`)
+GRANT_FILE     = $(PROJECT_DIR)/01_two_sum.py
+
+# Access token (for `make dtok` — paste token here or set TOKEN env var)
+TOKEN          =
 # ── END CONFIG ────────────────────────────────────────────────
 
 # Internal — don't edit
@@ -39,7 +46,7 @@ ENV_VAR = CRYPT_PASSWORD=$(CRYPT_PASSWORD)
 
 # ── Targets ───────────────────────────────────────────────────
 
-.PHONY: genenv encrypt decrypt store run verify clean help
+.PHONY: genenv encrypt decrypt store run verify clean help grant dtok
 
 help:
 	@echo "============================================================"
@@ -47,13 +54,15 @@ help:
 	@echo "============================================================"
 	@echo ""
 	@echo "Commands:"
-	@echo "  make genenv    — generate .env (password + machine-bound license)"
-	@echo "  make encrypt   — encrypt .py files in PROJECT_DIR (in-place)"
-	@echo "  make decrypt   — decrypt .py files in PROJECT_DIR back to source"
+	@echo "  make genenv    — generate .env (machine-bound license only, no password stored)"
+	@echo "  make encrypt   — encrypt .py files in PROJECT_DIR (in-place, prompts for password)"
+	@echo "  make decrypt   — decrypt .py files back to source (needs password + license)"
 	@echo "  make store     — encrypt .py + copy ALL other files to ENCRYPTED_DIR"
 	@echo "  make run       — run an encrypted file (RUN_FILE)"
 	@echo "  make verify    — compare original vs encrypted file counts"
 	@echo "  make clean     — remove .env, .license, encrypted_output/"
+	@echo "  make grant     — generate a 10-min access token for one file (GRANT_FILE)"
+	@echo "  make dtok      — decrypt one file using an access token (GRANT_FILE + TOKEN)"
 	@echo ""
 	@echo "Config (edit at top of Makefile):"
 	@echo "  PROJECT_DIR    = $(PROJECT_DIR)"
@@ -63,18 +72,18 @@ help:
 	@echo "  RUN_FILE       = $(RUN_FILE)"
 
 genenv:
-	@echo "=== Generating .env (password + machine-bound license) ==="
-	$(ENV_VAR) $(PYTHON) $(CRYPT) genenv $(PROJECT_DIR)
+	@echo "=== Generating .env (machine-bound license only — no password stored) ==="
+	$(PYTHON) $(CRYPT) genenv $(PROJECT_DIR)
 	@echo ""
-	@echo "Done. .env ready with password + license."
-	@echo "No .license file needed."
+	@echo "Done. .env contains license only."
+	@echo "Password is needed only for encrypt/decrypt, NOT for running encrypted files."
 
 encrypt:
 	@echo "=== Encrypting: $(PROJECT_DIR) ==="
 	$(ENV_VAR) $(PYTHON) $(CRYPT) encrypt $(PROJECT_DIR) --ext $(EXTENSIONS)
 	@echo ""
-	@echo "Done. Encrypted files run with: python3 your_file.py"
-	@echo "They read .env automatically — no password prompt."
+	@echo "Done. Encrypted files run ANYWHERE with: python3 your_file.py"
+	@echo "No password or license needed to run — just run it."
 
 decrypt:
 	@echo "=== Decrypting: $(PROJECT_DIR) ==="
@@ -134,3 +143,14 @@ clean:
 	rm -f .env .license
 	rm -rf $(ENCRYPTED_DIR)
 	@echo "Done. Removed .env, .license, $(ENCRYPTED_DIR)/"
+
+grant:
+	@echo "=== Generating access token for: $(GRANT_FILE) ==="
+	$(ENV_VAR) $(PYTHON) $(CRYPT) grant $(GRANT_FILE)
+	@echo ""
+	@echo "Done. Copy the token above and use:"
+	@echo "  make dtok GRANT_FILE=<file> TOKEN='<token>'"
+
+dtok:
+	@echo "=== Decrypting with token: $(GRANT_FILE) ==="
+	$(PYTHON) $(CRYPT) dtok $(GRANT_FILE) --token '$(TOKEN)'
