@@ -1,18 +1,23 @@
 # crypt.py — Python Source Code Encryption
 
-Encrypt `.py` files into **runnable encrypted stubs**. Encrypted files run anywhere
-without a password or license, but the original source code can only be restored
-(decrypted) with both a password and a machine-bound license.
+Encrypt `.py` files into **runnable encrypted stubs**. Encrypted files run with
+just the `.env` license file (no password prompt), but the original source code
+can only be restored (decrypted) with both a password and the machine-bound license.
+
+**No hardcoded keys** — the decryption key is derived from the machine-bound
+license, not from anything in the file. AI or anyone with only the encrypted
+file **cannot** decrypt it.
 
 ## Features
 
 - **AES-256-CBC** encryption with HMAC-SHA256 integrity verification
-- **Dual-key design**: run without auth, decrypt requires password + license
+- **No hardcoded keys** — the run key comes from the license_secret (machine-bound, in `.env`), NOT from the file
+- **Dual-key design**: run with license (no password), decrypt requires password + license
 - **Two-layer binary format**: decryption logic is zlib-compressed — the file looks like binary, not readable Python
 - **Machine-bound license**: the license is tied to the machine that encrypted the files (hardware ID)
 - **Password never stored**: `.env` contains only the license, never the password
 - **Time-limited access tokens**: grant temporary cross-device decrypt access (10 min default)
-- **Backward compatible**: can decrypt files from older formats (PYCRPT05, PYCRPT06)
+- **Backward compatible**: can decrypt files from older formats (PYCRPT05, PYCRPT06, PYCRPT07)
 
 ## Requirements
 
@@ -29,7 +34,7 @@ python3 crypt.py genenv ./myproject
 # 2. Encrypt all .py files (prompts for password)
 python3 crypt.py encrypt ./myproject
 
-# 3. Run an encrypted file (NO password needed!)
+# 3. Run an encrypted file (needs .env, NO password!)
 python3 ./myproject/01_two_sum.py
 
 # 4. Decrypt back to source (needs password + license)
@@ -42,25 +47,40 @@ python3 crypt.py decrypt ./myproject
 
 ### Security Model
 
-| Action | Password needed? | License needed? |
+| Action | Password needed? | License (.env) needed? |
 |---|---|---|
-| **Run** encrypted file (`python3 file.py`) | No | No |
+| **Run** encrypted file (`python3 file.py`) | No | Yes |
 | **Encrypt** (`crypt.py encrypt`) | Yes | Yes |
 | **Decrypt** to source (`crypt.py decrypt`) | Yes | Yes |
 | **Decrypt with token** (`crypt.py dtok`) | No (token has it) | No (token has it) |
 
-- **Running** an encrypted file works anywhere — no `.env`, no password, no license.
-  The file can be freely distributed and run on any machine.
+- **Running** an encrypted file requires the `.env` file (machine-bound license).
+  No password prompt — the license is read automatically. The `.env` must be
+  present in the file's directory or a parent directory.
 - **Decrypting** (restoring source code) requires both the password AND the
   machine-bound license. This protects your intellectual property.
+- **AI cannot decrypt** the file from the file alone — the key comes from the
+  license_secret in `.env`, not from any hardcoded value in the file.
 
-### Dual-Key Design (PYCRPT07)
+### Why PYCRPT08 is secure (vs. PYCRPT07)
+
+PYCRPT07 had a hardcoded key (`crypt.py-run-key-v1-2026`) embedded in every
+encrypted file. This meant anyone (including AI) could extract the key from
+the file and decrypt the source code without any external secret.
+
+PYCRPT08 fixes this: the run key is derived from `SHA256(license_secret + salt)`,
+where `license_secret` is only in `.env` (machine-bound, gitignored). The file
+contains **no hardcoded keys** — the key material comes entirely from the
+external license.
+
+### Dual-Key Design (PYCRPT08)
 
 The source code is encrypted with AES-256-CBC using a random **content key**.
 That content key is stored **twice** in the file:
 
-1. **Run part** — content key encrypted with `SHA256(APP_RUN_KEY + salt)`
-   - Used when running the file (no authentication needed)
+1. **Run part** — content key encrypted with `SHA256(license_secret + salt)`
+   - Used when running the file (needs `.env` with license, no password)
+   - The `license_secret` is machine-bound — NOT in the file
 2. **Decrypt part** — content key encrypted with `PBKDF2(password + license_secret, salt)`
    - Used by the `decrypt` command (requires password + license)
 
@@ -69,7 +89,7 @@ That content key is stored **twice** in the file:
 Encrypted files have only **3 lines** of readable code:
 
 ```python
-# PYCRPT07
+# PYCRPT08
 import zlib,zlib as _z
 exec(compile(_z.decompress(b'x\xda\x95\x94k\x8f...binary data...'),__file__,"exec"))
 ```
@@ -77,13 +97,13 @@ exec(compile(_z.decompress(b'x\xda\x95\x94k\x8f...binary data...'),__file__,"exe
 | Layer | Description | Readable? |
 |---|---|---|
 | **Outer** (3 lines) | Tiny decoder: `zlib.decompress(blob)` → exec | Yes, but minimal |
-| **Inner** (compressed binary) | Decryption logic (AES key derivation, decrypt, exec) | No — compressed binary |
+| **Inner** (compressed binary) | Decryption logic (read .env, verify machine, derive key, decrypt, exec) | No — compressed binary |
 | **Content** (inside blob) | Your actual Python source code | No — AES-256-CBC encrypted |
 
 ### Key Derivation
 
-- **Run key**: `SHA256(APP_RUN_KEY + per_file_salt)` — fast, no auth
-- **Decrypt key**: `PBKDF2HMAC(SHA256, password + license_secret, salt, 480000 iterations)` — slow, requires credentials
+- **Run key**: `SHA256(license_secret + per_file_salt)` — needs `.env` (machine-bound)
+- **Decrypt key**: `PBKDF2HMAC(SHA256, password + license_secret, salt, 480000 iterations)` — needs password + license
 - **Content key**: random 32 bytes per file — encrypts the source code
 - **Integrity**: HMAC-SHA256 tag over ciphertext (detects tampering/corruption)
 
@@ -165,7 +185,8 @@ python3 <encrypted_file.py>
 ```
 
 No special command needed — just run the encrypted file directly with Python.
-No password or license required.
+Needs `.env` (machine-bound license) in the file's directory or a parent.
+No password required.
 
 ### `grant` — Generate a time-limited access token
 
@@ -249,10 +270,10 @@ license_secret (32 bytes) + HMAC tag (32 bytes) = 104 bytes, base64-encoded.
 
 Binary file, same 104-byte layout as the license in `.env`.
 
-### Encrypted .py file (PYCRPT07)
+### Encrypted .py file (PYCRPT08)
 
 ```
-Line 1: # PYCRPT07
+Line 1: # PYCRPT08
 Line 2: import zlib,zlib as _z
 Line 3: exec(compile(_z.decompress(b'<compressed inner bootstrap>'),__file__,"exec"))
 ```
@@ -263,7 +284,8 @@ base64-encoded blob:
 ```
 Blob layout (base64, decoded):
   Run part (128 bytes):   salt(32) + iv(16) + tag(32) + ct(48)
-    - content_key encrypted with SHA256(APP_RUN_KEY + salt)
+    - content_key encrypted with SHA256(license_secret + salt)
+    - license_secret is in .env (machine-bound) — NOT in the file
   Dec part (128 bytes):   salt(32) + iv(16) + tag(32) + ct(48)
     - content_key encrypted with PBKDF2(password + license_secret, salt)
   Content part:           iv(16) + tag(32) + sz(8) + ct(N)
@@ -274,6 +296,7 @@ Blob layout (base64, decoded):
 
 | Format | Description |
 |---|---|
+| `PYCRPT07` | Had hardcoded `APP_RUN_KEY` in file (insecure — AI can extract key). Still decryptable. |
 | `PYCRPT06` | Single-layer, needs password+license to run. Still decryptable. |
 | `PYCRPT05` | Two-layer with hardcoded stub key (insecure). Still decryptable. |
 
@@ -302,10 +325,12 @@ Tokens are:
 
 ## Security Notes
 
+- **No hardcoded keys** in the encrypted file — the run key is derived from the
+  `license_secret` in `.env` (machine-bound), not from any value in the file.
 - The password is **never stored** in `.env` or any file — only used at encrypt/decrypt time.
 - The license is **machine-bound** — copying it to another machine fails the hardware ID check.
 - The decryption algorithm is **public** (Kerckhoffs's principle) — security comes from the keys, not from hiding the code.
-- The two-layer binary format provides **obscurity** (the decryption logic is compressed, not readable) but this is not a security boundary — the real security is AES-256-CBC + PBKDF2.
+- The two-layer binary format provides **obscurity** (the decryption logic is compressed, not readable) but this is not a security boundary — the real security is AES-256-CBC + PBKDF2 + machine-bound license.
 - PBKDF2 uses **480,000 iterations** to slow down brute-force attacks on the password.
 - HMAC-SHA256 tags provide **integrity verification** — tampered files are detected and rejected.
 
@@ -313,11 +338,12 @@ Tokens are:
 
 - Casual users reading your source code
 - Source code being copied from encrypted files
+- AI extracting the source from the file alone (no hardcoded key)
 - Decryption on unauthorized machines (machine binding)
 
 ### What it does NOT protect against
 
-- A determined reverse engineer with the encrypted file (the run key is in the file by design — running must work without auth)
+- Someone with the `.env` license on the correct machine (they can run the file)
 - Someone with both the password AND the license on the correct machine (they can decrypt)
 - Side-channel attacks on the encryption
 

@@ -57,14 +57,15 @@ except ImportError:
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-MAGIC        = "PYCRPT07"     # current version: runs without auth, decrypt needs password+license
-OLD_MAGIC_06 = "PYCRPT06"     # previous version: needs password+license to run
-OLD_MAGIC    = "PYCRPT05"     # legacy version: hardcoded stub key
+MAGIC        = "PYCRPT08"     # current version: key from license (machine-bound), no hardcoded key
+OLD_MAGIC_07 = "PYCRPT07"     # legacy: had hardcoded APP_RUN_KEY in file (insecure)
+OLD_MAGIC_06 = "PYCRPT06"     # legacy: needs password+license to run
+OLD_MAGIC    = "PYCRPT05"     # legacy: hardcoded stub key
 LIC_MAGIC    = b"LICENCE1"   # license file magic (8 bytes)
 TOK_MAGIC    = b"TOKGRANT"   # access token magic (8 bytes)
 APP_KEY      = b"crypt.py-license-v1-2026"  # HMAC key for license tamper detection
-APP_RUN_KEY  = b"crypt.py-run-key-v1-2026"  # key for running encrypted files (no auth needed)
 LEGACY_STUB_KEY = b"crypt.py-stub-v1-2026"  # ONLY for decrypting legacy PYCRPT05 files
+LEGACY_RUN_KEY  = b"crypt.py-run-key-v1-2026"  # ONLY for decrypting legacy PYCRPT07 files
 TOK_TTL      = 600            # default token lifetime: 10 minutes (seconds)
 IV_SIZE      = 16
 KEY_SIZE     = 32
@@ -345,36 +346,77 @@ def verify_access_token(token: str, file_path: Path) -> tuple[str, bytes]:
     return password, secret
 
 
-# ── Bootstrap templates (PYCRPT07 — two-layer binary format) ─────────────────
+# ── Bootstrap templates (PYCRPT08 — key from license, no hardcoded key) ──────
 #
 # Two layers:
 #   1. OUTER bootstrap: tiny 2-line decoder (the only readable Python in the file)
 #      It zlib-decompresses a binary blob and exec()s the inner bootstrap.
 #   2. INNER bootstrap: the actual decryption logic (zlib-compressed binary blob)
-#      It decrypts the content using the run key and exec()s the source.
-#
-# The encrypted file looks like binary — no readable decryption logic is visible.
-# The inner bootstrap is the public algorithm (Kerckhoffs's principle); compressing
-# it just makes the file look like binary, not like readable Python code.
+#      It reads .env for the license, verifies machine binding, derives the key
+#      from the license_secret, decrypts the content, and exec()s the source.
 #
 # Security model:
-#   - RUNNING an encrypted file requires NO password and NO license.
+#   - RUNNING an encrypted file requires the .env file (machine-bound license).
+#     NO password prompt — the license is read automatically.
+#     The key is derived from the license_secret (in .env), NOT from the file.
+#     The file CANNOT be decrypted without the .env on the correct machine.
 #   - DECRYPTING (restoring source) requires password + license via `crypt.py decrypt`.
-#   - The source code is encrypted with AES-256-CBC using a random content_key.
-#   - The content_key is stored twice in the blob:
-#       1. "run part": encrypted with SHA256(APP_RUN_KEY + salt) (for running)
-#       2. "dec part": encrypted with PBKDF2(password + license_secret) (for decrypting)
+#   - NO hardcoded keys in the file — the key comes from the machine-bound license.
+#   - AI or anyone with ONLY the encrypted file cannot decrypt it.
 
 INNER_BOOTSTRAP = '''\
 import base64 as _b64,hashlib as _hl,hmac as _hm,struct as _st,sys as _sys
+import os as _os,uuid as _uuid,platform as _pf,subprocess as _sp,re as _re
+from pathlib import Path as _P
 from cryptography.hazmat.primitives.ciphers import Cipher as _C,algorithms as _A,modes as _M
 from cryptography.hazmat.backends import default_backend as _db
 from cryptography.hazmat.primitives import padding as _pd
-_RK=b"crypt.py-run-key-v1-2026"
+_APPKEY=b"crypt.py-license-v1-2026"
+_LICMAG=b"LICENCE1"
+def _mid():
+ _a=[str(_uuid.getnode()),_pf.node()]
+ try:
+  with open("/etc/machine-id") as _f:_a.append(_f.read().strip())
+ except Exception:pass
+ try:
+  _o=_sp.check_output(["ioreg","-rd1","-c","IOPlatformExpertDevice"],stderr=_sp.DEVNULL,timeout=5).decode()
+  _m=_re.search(r'"IOPlatformUUID"\\s*=\\s*"([^"]+)"',_o)
+  if _m:_a.append(_m.group(1))
+ except Exception:pass
+ try:
+  _o=_sp.check_output(["wmic","csproduct","get","UUID"],stderr=_sp.DEVNULL,timeout=5).decode()
+  _m=_re.search(r"([0-9A-Fa-f-]{{30,}})",_o)
+  if _m:_a.append(_m.group(1))
+ except Exception:pass
+ return _hl.sha256("|".join(_a).encode()).digest()
+def _fe():
+ _d=_P(__file__).resolve().parent
+ for _p in [_d]+list(_d.parents):
+  _e=_p/".env"
+  if _e.exists():return _e
+ _e=_P.cwd()/".env"
+ if _e.exists():return _e
+ return None
+_ef=_fe()
+if _ef is None:print("[crypt] .env file not found.");_sys.exit(1)
+_lic=None
+for _l in _ef.read_text(encoding="utf-8").splitlines():
+ _l=_l.strip()
+ if _l.startswith("#")or"="not in _l:continue
+ _k,_,_v=_l.partition("=")
+ if _k.strip()=="CRYPT_LICENSE":_lic=_v.strip()
+if _lic is None:print("[crypt] .env missing CRYPT_LICENSE.");_sys.exit(1)
+_lr=_b64.b64decode(_lic)
+if len(_lr)<104:print("[crypt] Invalid license.");_sys.exit(1)
+if _lr[:8]!=_LICMAG:print("[crypt] Invalid license.");_sys.exit(1)
+_lm=_lr[8:40];_ls=_lr[40:72];_lt=_lr[72:104]
+_le=_hm.new(_APPKEY,_lm+_ls,_hl.sha256).digest()
+if not _hm.compare_digest(_lt,_le):print("[crypt] License tampered.");_sys.exit(1)
+if _lm!=_mid():print("[crypt] License not valid for this machine.");_sys.exit(1)
 _r=_b64.b64decode({blob!r})
 _sl=_r[0:32];_iv=_r[32:48];_tg=_r[48:80];_ck=_r[80:128]
 _civ=_r[256:272];_ctg=_r[272:304];_cn=_st.unpack(">Q",_r[304:312])[0];_cct=_r[312:]
-_k=_hl.sha256(_RK+_sl).digest()
+_k=_hl.sha256(_ls+_sl).digest()
 if not _hm.compare_digest(_tg,_hm.new(_k,_sl+_iv+_ck,_hl.sha256).digest()):
  print("[crypt] Corrupted file.");_sys.exit(1)
 _d=_C(_A.AES(_k),_M.CBC(_iv),backend=_db()).decryptor()
@@ -408,15 +450,16 @@ def _derive(password: str, secret: bytes, salt: bytes) -> bytes:
     return kdf.derive((password + secret.hex()).encode())
 
 
-def _encrypt_bytes_v07(password: str, secret: bytes, plaintext: bytes) -> str:
-    """Encrypt plaintext using PYCRPT07 dual-key format.
+def _encrypt_bytes_v08(password: str, secret: bytes, plaintext: bytes) -> str:
+    """Encrypt plaintext using PYCRPT08 dual-key format.
 
     Blob layout (base64-encoded):
       Run part (128 bytes):  salt_run(32) + iv_run(16) + tag_run(32) + ct_run(48)
-        - content_key encrypted with SHA256(APP_RUN_KEY + salt_run)
-        - Used for RUNNING (no password/license needed)
+        - content_key encrypted with SHA256(license_secret + salt_run)
+        - Used for RUNNING (needs .env with machine-bound license, NO password)
+        - The key comes from the license_secret, NOT from the file
       Dec part (128 bytes):  salt_dec(32) + iv_dec(16) + tag_dec(32) + ct_dec(48)
-        - content_key encrypted with PBKDF2(password + secret, salt_dec)
+        - content_key encrypted with PBKDF2(password + license_secret, salt_dec)
         - Used for DECRYPT command (requires password + license)
       Content part:          iv_ct(16) + tag_ct(32) + sz_ct(8) + ct_ct(N)
         - source encrypted with content_key (random 32 bytes)
@@ -433,10 +476,12 @@ def _encrypt_bytes_v07(password: str, secret: bytes, plaintext: bytes) -> str:
     tag_ct = hmac.new(content_key, iv_ct + ct_ct, hashlib.sha256).digest()
     content_part = iv_ct + tag_ct + struct.pack(">Q", len(plaintext)) + ct_ct
 
-    # 3. Encrypt content_key with run key (for running without auth)
+    # 3. Encrypt content_key with run key (derived from license_secret — NOT hardcoded)
+    #    The license_secret is in .env (machine-bound), NOT in the file.
+    #    AI or anyone with ONLY the file cannot derive this key.
     salt_run = secrets.token_bytes(SALT_SIZE)
     iv_run = secrets.token_bytes(IV_SIZE)
-    run_key = hashlib.sha256(APP_RUN_KEY + salt_run).digest()
+    run_key = hashlib.sha256(secret + salt_run).digest()
     padder_run = _padding.PKCS7(128).padder()
     padded_run = padder_run.update(content_key) + padder_run.finalize()
     enc_run = Cipher(algorithms.AES(run_key), modes.CBC(iv_run), backend=default_backend()).encryptor()
@@ -460,9 +505,10 @@ def _encrypt_bytes_v07(password: str, secret: bytes, plaintext: bytes) -> str:
     return base64.b64encode(raw).decode()
 
 
-def _decrypt_blob_v07(password: str, secret: bytes, blob: str) -> bytes:
-    """Decrypt a PYCRPT07 blob using the decrypt path (password + license).
-    Uses the 'dec part' to recover content_key, then decrypts the source."""
+def _decrypt_blob_v08(password: str, secret: bytes, blob: str) -> bytes:
+    """Decrypt a PYCRPT08 blob using the decrypt path (password + license).
+    Uses the 'dec part' to recover content_key, then decrypts the source.
+    Same blob layout as PYCRPT07 — only the run key derivation changed."""
     raw = base64.b64decode(blob)
     # Dec part: bytes [128:256]
     salt_dec = raw[128:160]; iv_dec = raw[160:176]
@@ -556,11 +602,12 @@ def _decrypt_stub_legacy(enc_b64: str) -> bytes:
 # ── File-level operations ─────────────────────────────────────────────────────
 
 def _build_encrypted_content(password: str, secret: bytes, source: bytes) -> str:
-    """Build the full encrypted file content (PYCRPT07 format).
-    Dual-key: run part (no auth) + decrypt part (password+license) + content.
+    """Build the full encrypted file content (PYCRPT08 format).
+    Dual-key: run part (license_secret, no password) + decrypt part (password+license) + content.
     Two-layer: inner bootstrap (decryption logic) is zlib-compressed into a binary
-    blob, then embedded in the outer bootstrap (tiny 2-line decoder)."""
-    blob = _encrypt_bytes_v07(password, secret, source)
+    blob, then embedded in the outer bootstrap (tiny 2-line decoder).
+    The run key is derived from the license_secret (machine-bound, in .env) — NOT hardcoded."""
+    blob = _encrypt_bytes_v08(password, secret, source)
     inner = INNER_BOOTSTRAP.format(blob=blob)
     inner_compressed = zlib.compress(inner.encode(), 9)
     return OUTER_BOOTSTRAP.format(magic=MAGIC, inner_blob=inner_compressed)
@@ -568,20 +615,22 @@ def _build_encrypted_content(password: str, secret: bytes, source: bytes) -> str
 
 def _extract_blob_from_stub(path: Path) -> str | None:
     """Extract the encrypted content blob from an encrypted file.
-    Handles current (PYCRPT07) and legacy (PYCRPT06, PYCRPT05) formats:
-      1. PYCRPT07 (current): two-layer — outer decoder + zlib-compressed inner bootstrap
-      2. PYCRPT06 (legacy):  single-key blob directly in bootstrap
-      3. PYCRPT05 (legacy):  blob inside AES-encrypted or zlib-compressed inner stub
-      4. Oldest:             plain stub with _exec('...')"""
+    Handles current (PYCRPT08) and legacy (PYCRPT07, PYCRPT06, PYCRPT05) formats:
+      1. PYCRPT08 (current): two-layer — outer decoder + zlib-compressed inner bootstrap
+      2. PYCRPT07 (legacy):  two-layer or single-layer, blob in b64decode
+      3. PYCRPT06 (legacy):  single-key blob directly in bootstrap
+      4. PYCRPT05 (legacy):  blob inside AES-encrypted or zlib-compressed inner stub
+      5. Oldest:             plain stub with _exec('...')"""
     data = path.read_bytes()
     if not (data.startswith(f"# {MAGIC}".encode()) or
+            data.startswith(f"# {OLD_MAGIC_07}".encode()) or
             data.startswith(f"# {OLD_MAGIC_06}".encode()) or
             data.startswith(f"# {OLD_MAGIC}".encode())):
         return None
 
-    # ── PYCRPT07 (current): two-layer — outer decoder + zlib-compressed inner ──
+    # ── PYCRPT08 and PYCRPT07: two-layer — outer decoder + zlib-compressed inner ──
     #   Also handles old PYCRPT07 (single-layer, blob directly in b64decode)
-    if data.startswith(f"# {MAGIC}".encode()):
+    if data.startswith(f"# {MAGIC}".encode()) or data.startswith(f"# {OLD_MAGIC_07}".encode()):
         import ast
         try:
             tree = ast.parse(data.decode("utf-8"))
@@ -593,7 +642,7 @@ def _extract_blob_from_stub(path: Path) -> str | None:
                     continue
                 func = node.func
 
-                # New PYCRPT07: _z.decompress(b'...') → zlib-compressed inner bootstrap
+                # Two-layer: _z.decompress(b'...') → zlib-compressed inner bootstrap
                 is_decompress = (
                     (isinstance(func, ast.Attribute) and func.attr == "decompress") or
                     (isinstance(func, ast.Name) and func.id == "decompress")
@@ -607,7 +656,7 @@ def _extract_blob_from_stub(path: Path) -> str | None:
                     except Exception:
                         pass
 
-                # Old PYCRPT07: _b64.b64decode('...') → blob directly
+                # Single-layer (old PYCRPT07): _b64.b64decode('...') → blob directly
                 is_b64decode = (
                     (isinstance(func, ast.Attribute) and func.attr == "b64decode") or
                     (isinstance(func, ast.Name) and func.id == "b64decode")
@@ -699,7 +748,7 @@ def _get_file_magic(path: Path) -> str | None:
     """Return the magic string of an encrypted file, or None if not encrypted."""
     try:
         data = path.read_bytes()[:80]
-        for magic in (MAGIC, OLD_MAGIC_06, OLD_MAGIC):
+        for magic in (MAGIC, OLD_MAGIC_07, OLD_MAGIC_06, OLD_MAGIC):
             if data.startswith(f"# {magic}".encode()):
                 return magic
     except Exception:
@@ -748,8 +797,11 @@ def decrypt_file(path: Path, password: str, secret: bytes) -> None:
         return
     try:
         if magic == MAGIC:
-            # PYCRPT07: dual-key, use decrypt path (password + license)
-            plaintext = _decrypt_blob_v07(password, secret, blob)
+            # PYCRPT08: dual-key, use decrypt path (password + license)
+            plaintext = _decrypt_blob_v08(password, secret, blob)
+        elif magic == OLD_MAGIC_07:
+            # PYCRPT07 (legacy): dual-key, same blob layout
+            plaintext = _decrypt_blob_v08(password, secret, blob)
         elif magic == OLD_MAGIC_06:
             # PYCRPT06: single-key, password + license
             plaintext = _decrypt_blob_v06(password, secret, blob)
@@ -863,7 +915,7 @@ def cmd_genenv(args):
     print(f"  Contains: CRYPT_LICENSE only (machine-bound).")
     print(f"  The password is NOT stored in .env — it is needed only for")
     print(f"  encryption and decryption (restoring source).")
-    print(f"  Encrypted files RUN without password or license — just run them.")
+    print(f"  Encrypted files run with: python yourfile.py (needs .env with license, NO password)")
 
 
 def cmd_encrypt(args):
@@ -912,8 +964,9 @@ def cmd_encrypt(args):
         except Exception as e:
             print(f"  [ERR] {f}: {e}"); errors += 1
     print(f"\nDone. {len(files)-errors} encrypted, {errors} failed.")
-    print("\n  Encrypted files run ANYWHERE with: python yourfile.py")
-    print("  No password or license needed to run — just run it.")
+    print("\n  Encrypted files run with: python yourfile.py")
+    print("  Needs .env (machine-bound license) — NO password prompt.")
+    print("  Cannot be decrypted without the license on the correct machine.")
     print("  To restore source: python crypt.py decrypt /path (needs password + license)")
 
 
@@ -1049,7 +1102,7 @@ def cmd_store(args):
     print(f"\n  Original files in: {base}  (unchanged)")
     print(f"  Encrypted copies in: {out_dir}")
     print(f"\n  Run encrypted files:  python3 {out_dir}/yourfile.py")
-    print(f"  (No password or license needed to run — runs anywhere)")
+    print(f"  (Needs .env with license to run — no password prompt. Machine-bound.)")
 
 
 def cmd_grant(args):

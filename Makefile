@@ -8,7 +8,7 @@
 #    make encrypt    # encrypt all .py files in PROJECT_DIR (in-place, prompts for password)
 #    make decrypt    # decrypt all .py files back to source (needs password + license)
 #    make store      # encrypt .py + copy all other files to ENCRYPTED_DIR
-#    make run        # run an encrypted file (NO password needed — runs anywhere)
+#    make run        # run an encrypted file (needs .env license, NO password)
 #    make verify     # compare original vs encrypted file counts
 #    make clean      # remove .env, .license, encrypted_output/
 #    make help       # show this help
@@ -82,8 +82,8 @@ encrypt:
 	@echo "=== Encrypting: $(PROJECT_DIR) ==="
 	$(ENV_VAR) $(PYTHON) $(CRYPT) encrypt $(PROJECT_DIR) --ext $(EXTENSIONS)
 	@echo ""
-	@echo "Done. Encrypted files run ANYWHERE with: python3 your_file.py"
-	@echo "No password or license needed to run — just run it."
+	@echo "Done. Encrypted files run with: python3 your_file.py"
+	@echo "Needs .env (machine-bound license) — NO password prompt."
 
 decrypt:
 	@echo "=== Decrypting: $(PROJECT_DIR) ==="
